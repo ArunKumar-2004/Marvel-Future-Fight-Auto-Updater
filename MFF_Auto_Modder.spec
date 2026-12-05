@@ -1,7 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+
 a = Analysis(
-    ['app.py'],  # Make sure your script is named app.py
+    ['app.py'],
     pathex=[],
     binaries=[],
     datas=[],
@@ -9,15 +10,9 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[
-        'PySide6.QtWebEngineWidgets', 'PySide6.QtWebEngineCore', 
-        'PySide6.QtMultimedia', 'PySide6.Qt3DCore', 'PySide6.QtQuick',
-        'PySide6.QtQml', 'PySide6.QtNetwork', 'PySide6.QtSql',
-        'PySide6.QtTest', 'PySide6.QtXml', 'PySide6.QtOpenGL',
-        'PySide6.QtOpenGLWidgets', 'PySide6.QtPdf', 'PySide6.QtPdfWidgets',
-        'tkinter', 'unittest', 'pydoc'
-    ],
+    excludes=['PySide6.QtWebEngineWidgets', 'PySide6.QtWebEngineCore', 'PySide6.QtMultimedia', 'PySide6.Qt3DCore', 'PySide6.QtQuick', 'PySide6.QtQml', 'PySide6.QtNetwork', 'PySide6.QtSql', 'PySide6.QtTest', 'PySide6.QtXml'],
     noarchive=False,
+    optimize=0,
 )
 pyz = PYZ(a.pure)
 

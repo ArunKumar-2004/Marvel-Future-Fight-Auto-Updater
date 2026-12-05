@@ -35,9 +35,6 @@ DEFAULTS = {
 }
 
 
-# ============================================================
-# CUSTOM DARK MESSAGE BOX
-# ============================================================
 class DarkMessageBox(QDialog):
     def __init__(self, title, message, is_error=False):
         super().__init__()
@@ -52,31 +49,22 @@ class DarkMessageBox(QDialog):
             }
             QPushButton:hover { background: #b4befe; }
         """)
-
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 20, 20, 20)
-
         lbl = QLabel(message)
         lbl.setWordWrap(True)
         lbl.setAlignment(Qt.AlignCenter)
         layout.addWidget(lbl)
-
         layout.addStretch()
-
         btn = QPushButton("OK")
         btn.clicked.connect(self.accept)
-
         btn_layout = QHBoxLayout()
         btn_layout.addStretch()
         btn_layout.addWidget(btn)
         btn_layout.addStretch()
-
         layout.addLayout(btn_layout)
 
 
-# ============================================================
-# WORKER THREAD
-# ============================================================
 class BuildWorker(QThread):
     log_signal = Signal(str)
     progress_signal = Signal(int)
@@ -118,7 +106,6 @@ class BuildWorker(QThread):
             try: os.remove(self.tmp_lib)
             except: pass
 
-    # ---------- MAIN PIPELINE ----------
     def process(self):
         apk = os.path.abspath(self.apk_path)
         self.log(f"[*] Input APK: {apk}")
@@ -157,7 +144,6 @@ class BuildWorker(QThread):
         self.progress_signal.emit(100)
         self.log(f"[+] DONE: {out_apk}")
 
-    # ---------- STEP 1: extract + dump ----------
     def extract_and_dump(self, apk_path):
         self.log("[*] Extracting libs...")
         shutil.rmtree(self.temp_dir, ignore_errors=True)
@@ -192,13 +178,13 @@ class BuildWorker(QThread):
         self.log("    [+] dump.cs generated")
         return dump_cs
 
-    # ---------- STEP 2: parse RVAs ----------
-        # ---------- STEP 2: parse RVAs ----------
     def get_rvas_from_dump(self, dump_path):
         self.log("[*] Parsing RVAs...")
         targets = {
-            "HitDamage_Internal": None, 
-            "GetSpeed": None, 
+            "HitDamage_Internal": None,
+            "UpdateHP": None,
+            "GetSpeed": None,
+            "IsDodge": None,                        # <-- NEW
             "IsMyPlayer": None,
             "ClickSkill_UpdateSkillCooltime": None,
             "SkillManager_UseSkill": None,
@@ -206,19 +192,17 @@ class BuildWorker(QThread):
             "SkillManager_IsCooltimeRunningWithSkillId": None,
             "SkillManager_SetSkillCoolTime": None
         }
-        
+
         with open(dump_path, encoding='utf-8') as f:
             lines = f.readlines()
 
         current_class = ""
-        
+
         for i, line in enumerate(lines):
-            # 1. Detect class changes (e.g., "public class AI : MonoBehaviour")
             class_match = re.search(r'\bclass\s+([A-Za-z0-9_]+)', line)
             if class_match:
                 current_class = class_match.group(1)
 
-            # 2. Find the RVA line
             if "// RVA:" not in line:
                 continue
 
@@ -227,27 +211,26 @@ class BuildWorker(QThread):
                 continue
             current_rva = rva_match.group(1)
 
-            # 3. Look at the next line for the function signature
             if i + 1 < len(lines):
                 func_line = lines[i+1]
-                
-                # --- Match IsMyPlayer (found in AI class) ---
+
                 if re.search(r'\bget_IsMyPlayer\s*\(', func_line) or re.search(r'\bIsMyPlayer\s*\(', func_line):
                     targets["IsMyPlayer"] = current_rva
-                    
-                # --- Match AI functions ---
+
                 elif current_class == "AI":
                     if re.search(r'\bHitDamage_Internal\s*\(', func_line):
                         targets["HitDamage_Internal"] = current_rva
+                    elif re.search(r'\bUpdateHP\s*\(', func_line):
+                        targets["UpdateHP"] = current_rva
                     elif re.search(r'\bGetSpeed\s*\(', func_line):
                         targets["GetSpeed"] = current_rva
-                        
-                # --- Match ClickSkill functions ---
+                    elif re.search(r'\bIsDodge\s*\(', func_line):              # <-- NEW
+                        targets["IsDodge"] = current_rva                          # <-- NEW
+
                 elif current_class == "ClickSkill":
                     if re.search(r'\bUpdateSkillCooltime\s*\(', func_line):
                         targets["ClickSkill_UpdateSkillCooltime"] = current_rva
-                        
-                # --- Match SkillManager functions ---
+
                 elif current_class == "SkillManager":
                     if re.search(r'\bUseSkill\s*\(', func_line):
                         targets["SkillManager_UseSkill"] = current_rva
@@ -267,8 +250,7 @@ class BuildWorker(QThread):
         if not all(targets.values()):
             raise Exception("Missing some RVAs. Check the dump or update the script.")
         return targets
-    
-    # ---------- STEP 3: patch Main.cpp ----------
+
     def update_main_cpp(self, rvas):
         path = self.config["main_cpp"]
         self.log("[*] Updating Main.cpp...")
@@ -278,7 +260,6 @@ class BuildWorker(QThread):
         with open(path, encoding="utf-8") as f:
             source = f.read()
 
-        # BULLETPROOF REGEX PATTERNS
         patterns = {
             "IsMyPlayer": (
                 r'(get_IsMyPlayer\s*=\s*\(t_AIFn\)\s*KittyMemory::getAbsoluteAddress\(\s*"libil2cpp\.so"\s*,\s*)(0x[0-9a-fA-F]+)'
@@ -286,9 +267,15 @@ class BuildWorker(QThread):
             "HitDamage_Internal": (
                 r'("libil2cpp\.so"\s*,\s*")(0x[0-9a-fA-F]+)("\s*,\s*hooked_HitDamage_Internal)'
             ),
+            "UpdateHP": (
+                r'("libil2cpp\.so"\s*,\s*")(0x[0-9a-fA-F]+)("\s*,\s*hooked_UpdateHP)'
+            ),
             "GetSpeed": (
                 r'("libil2cpp\.so"\s*,\s*")(0x[0-9a-fA-F]+)("\s*,\s*hooked_GetSpeed)'
             ),
+            "IsDodge": (                                                         # <-- NEW
+                r'("libil2cpp\.so"\s*,\s*")(0x[0-9a-fA-F]+)("\s*,\s*hooked_IsDodge)'   # <-- NEW
+            ),                                                                   # <-- NEW
             "ClickSkill_UpdateSkillCooltime": (
                 r'("libil2cpp\.so"\s*,\s*")(0x[0-9a-fA-F]+)("\s*,\s*hooked_UpdateSkillCooltime)'
             ),
@@ -338,7 +325,7 @@ class BuildWorker(QThread):
             current = match.group(2)
             if current.lower() == rvas[name].lower():
                 self.log(f"    [=] {name} already {rvas[name]}")
-                any_replaced = True # Mark as replaced even if it's the same, to bypass the safety check
+                any_replaced = True
                 continue
 
             source = (
@@ -356,7 +343,6 @@ class BuildWorker(QThread):
         else:
             raise Exception("No RVAs were replaced! The regex patterns didn't match the Main.cpp structure. Check your Main.cpp formatting.")
 
-    # ---------- STEP 4a: build via Gradle ----------
     def build_so_via_gradle(self):
         self.log("[*] Building via Gradle: clean → :app:generateMenuDexDebug → assembleDebug")
         gradlew = self.config.get("gradlew")
@@ -420,7 +406,6 @@ class BuildWorker(QThread):
                             "Check externalNativeBuild / Android.mk in your Gradle setup.")
         return so_found
 
-    # ---------- STEP 4b: build via raw ndk-build ----------
     def build_so_via_ndk(self):
         self.log("[*] Building libShadow.so via ndk-build -B ...")
         app_dir = os.path.join(self.config["project_root"], "app")
@@ -481,9 +466,8 @@ class BuildWorker(QThread):
             )
         return found
 
-    # ---------- STEP 5: verify the .so ----------
     def verify_so(self, so_path):
-        self.log("[*] Verifying .so does not contain the old dynamic-resolver strings...")
+        self.log("[*] Verifying .so contains expected hooks...")
         needles = [b"Failed to resolve IL2CPP API",
                    b"Aborting hook installation",
                    b"il2cpp_domain_get",
@@ -496,11 +480,17 @@ class BuildWorker(QThread):
                 "This is the STALE build. It will print 'Resolver CRITICAL / Aborting hook installation' "
                 "at runtime and do nothing. Force a clean rebuild."
             )
-        if b"All hooks installed" not in data and b"Hooking HitDamage_Internal" not in data:
-            self.log("    [!] Warning: could not find expected log strings in .so — verify manually.")
+
+        expected = [b"hooked_UpdateHP", b"hooked_IsDodge", b"All hooks installed"]
+        missing = [e.decode(errors="replace") for e in expected if e not in data]
+        if missing:
+            self.log(f"    [!] Warning: could not find expected strings in .so: {', '.join(missing)}")
+            self.log("    [!] .so may be stale — verify manually.")
+        else:
+            self.log("    [+] .so contains UpdateHP + IsDodge hooks and expected log strings.")
+
         self.log("    [+] .so looks like the manual-RVA build.")
 
-    # ---------- STEP 6: inject ----------
     def inject_and_rename(self, so_path, apk_path):
         self.log("[*] Injecting...")
         shutil.copy(so_path, self.tmp_lib)
@@ -534,7 +524,6 @@ class BuildWorker(QThread):
         self.log(f"    [+] Output: {out}")
         return out
 
-    # ---------- STEP 7: sign ----------
     def sign_apk(self, apk_path):
         self.log("[*] Signing (forcing v2 & v3)...")
         cmd = [
@@ -781,7 +770,7 @@ class MainWindow(QMainWindow):
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
-    app.setApplicationName("MFF Auto-Modder") 
+    app.setApplicationName("MFF Auto-Modder")
     app.setStyle("Fusion")
     w = MainWindow()
     w.show()
